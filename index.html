@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Polyglot</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="One programming language, written the way you like it.">
+<meta name="theme-color" content="#3b5bdb">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><img src="icon.svg" alt=""> Polyglot <small>one language, your way</small></div>
+  <div class="who">
+    <label>Profile <select id="profileSelect" aria-label="Switch profile"></select></label>
+    <button id="btnSignIn">Sign in / Register</button>
+    <button id="btnSignOut" class="ghost" hidden>Sign out</button>
+  </div>
+</header>
+
+<nav class="tabs" role="tablist">
+  <button data-tab="editor" class="on">Editor</button>
+  <button data-tab="syntax">Syntax style</button>
+  <button data-tab="builtins">Built-in functions</button>
+  <button data-tab="semantics">Inner workings</button>
+  <button data-tab="programs">My programs &amp; profile</button>
+  <button data-tab="share">Share</button>
+</nav>
+
+<main>
+<section id="tab-editor" class="tab on">
+  <div class="toolbar">
+    <input id="progName" type="text" value="Untitled" aria-label="Program name">
+    <button id="btnRun" class="primary">▶ Run</button>
+    <button id="btnTidy" title="Rewrite the program in your profile's style">Tidy to my style</button>
+    <button id="btnSave">Save</button>
+    <button id="btnNew" class="ghost">New</button>
+    <select id="exampleSelect" aria-label="Load an example"><option value="">Examples…</option></select>
+    <label class="peek">Peek as <select id="peekSelect"><option value="">(off)</option></select></label>
+  </div>
+  <div id="notice" class="notice" hidden></div>
+  <div class="split">
+    <div class="editorWrap"><pre id="gutter" aria-hidden="true">1</pre><textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="Code editor"></textarea></div>
+    <div class="side">
+      <div id="peekWrap" hidden><h3>Peek: <span id="peekName"></span></h3><pre id="peek"></pre></div>
+      <h3>Output <button id="btnClear" class="ghost tiny">clear</button></h3>
+      <pre id="output"></pre>
+      <label class="inputBox" for="inputLines">Answers for input(), one per line (optional)
+        <textarea id="inputLines" placeholder="Ada&#10;42"></textarea></label>
+      <div class="runWith" id="runWithBox" hidden>Run using
+        <select id="runWith"><option value="author">the author's inner workings</option><option value="mine">my inner workings</option></select></div>
+    </div>
+  </div>
+  <div id="status" class="status"></div>
+</section>
+
+<section id="tab-syntax" class="tab">
+  <p class="intro">How your code <em>looks</em>. Change any row and the program in the editor is rewritten instantly. Every choice is saved to your profile.</p>
+  <div class="presetBar">Set every row like: <span class="presets" data-part="syntax"></span></div>
+  <div id="syntaxRows" class="rows"></div>
+</section>
+
+<section id="tab-builtins" class="tab">
+  <p class="intro">Which spelling you want for each built-in function. Mix freely — <code>len(x)</code> from Python next to <code>indexOf</code> from JavaScript is fine.</p>
+  <div class="presetBar">Set every row like: <span class="presets" data-part="builtins"></span>
+    <input id="fnSearch" type="text" placeholder="Find a function… (e.g. index, length)"></div>
+  <div id="builtinRows" class="rows"></div>
+</section>
+
+<section id="tab-semantics" class="tab">
+  <p class="intro">How your code <em>behaves</em> — the good and the infamous quirks of each language. Try the “Inner workings tour” example, change rows here, and run it again.</p>
+  <div class="presetBar">Behave like: <span class="presets" data-part="semantics"></span></div>
+  <div id="semanticRows" class="rows"></div>
+</section>
+
+<section id="tab-programs" class="tab">
+  <div class="cards">
+    <div class="card"><h3>Saved programs</h3><div id="programList"></div></div>
+    <div class="card" id="profileTools"><h3>Profile</h3>
+      <p id="profileInfo"></p>
+      <div class="row">
+        <button id="btnExportProfile">Download profile (move to another device)</button>
+        <label class="row"><button id="btnImportProfileLbl" type="button">Import a profile file…</button>
+          <input id="importProfileFile" type="file" accept=".json,.polyprofile,application/json" hidden></label>
+        <button id="btnChangePw">Change password</button>
+        <button id="btnDeleteProfile" class="ghost">Delete profile</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="tab-share" class="tab">
+  <div class="cards">
+    <div class="card"><h3>Send this program</h3>
+      <p>The program is sent in Polyglot's neutral form. Whoever opens it sees it in <em>their</em> own style.</p>
+      <div class="row"><button id="btnDownloadPoly" class="primary">Download .poly file</button>
+        <button id="btnCopyCode">Copy share code</button><button id="btnNativeShare" hidden>Share…</button></div>
+      <textarea id="shareCode" readonly placeholder="Share code appears here" style="margin-top:10px"></textarea>
+    </div>
+    <div class="card"><h3>Open a program someone sent you</h3>
+      <div class="row"><button id="btnOpenPolyLbl" type="button">Open .poly file…</button>
+        <input id="openPolyFile" type="file" accept=".poly,.json,application/json" hidden></div>
+      <p style="margin-top:10px">…or paste a share code:</p>
+      <textarea id="pasteCode" placeholder="POLYGLOT1:…"></textarea>
+      <div class="row" style="margin-top:8px"><button id="btnOpenCode">Open pasted code</button></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<dialog id="loginDlg">
+  <form method="dialog" id="loginForm">
+    <h2>Sign in or create a profile</h2>
+    <label for="lgUser">Username</label><input id="lgUser" type="text" autocomplete="username" required>
+    <label for="lgPass">Password</label><input id="lgPass" type="password" autocomplete="current-password" required>
+    <label for="lgStart">New profiles start styled like</label>
+    <select id="lgStart"><option value="current">My current settings</option></select>
+    <div class="msg" id="lgMsg"></div>
+    <div class="row"><button value="cancel" formnovalidate class="ghost">Cancel</button>
+      <button id="lgRegister" value="register">Create profile</button><button id="lgLogin" value="login" class="primary">Sign in</button></div>
+    <div class="hint">Profiles are stored on this device (password scrambled with PBKDF2). Use “Download profile” to carry one to another device.</div>
+  </form>
+</dialog>
+
+<dialog id="pwDlg">
+  <form method="dialog" id="pwForm">
+    <h2 id="pwTitle">Unlock profile</h2>
+    <label for="pwPass">Password</label><input id="pwPass" type="password" autocomplete="current-password" required>
+    <div class="msg" id="pwMsg"></div>
+    <div class="row"><button value="cancel" formnovalidate class="ghost">Cancel</button><button value="ok" class="primary">Unlock</button></div>
+  </form>
+</dialog>
+
+<dialog id="askDlg">
+  <form method="dialog">
+    <h2 id="askTitle">Are you sure?</h2>
+    <p id="askMsg"></p>
+    <div class="row"><button value="no" class="ghost">Cancel</button><button value="yes" class="primary" id="askYes">OK</button></div>
+  </form>
+</dialog>
+
+<dialog id="newPwDlg">
+  <form method="dialog" id="newPwForm">
+    <h2>Change password</h2>
+    <label for="oldPw">Current password</label><input id="oldPw" type="password" autocomplete="current-password" required>
+    <label for="newPw">New password (at least 4 characters)</label><input id="newPw" type="password" autocomplete="new-password" minlength="4" required>
+    <div class="msg" id="newPwMsg"></div>
+    <div class="row"><button value="cancel" formnovalidate class="ghost">Cancel</button><button value="ok" class="primary">Change password</button></div>
+  </form>
+</dialog>
+
+<dialog id="textDlg">
+  <form method="dialog">
+    <h2 id="textTitle">Copy this</h2>
+    <p class="hint" id="textHint">This page can't save files here, so copy the text below and paste it into a file or message.</p>
+    <textarea id="textBody" readonly></textarea>
+    <div class="row"><button type="button" id="textCopy">Copy</button><button value="close" class="primary">Done</button></div>
+  </form>
+</dialog>
+
+<script src="js/catalog.js"></script>
+<script src="js/lexer.js"></script>
+<script src="js/parser.js"></script>
+<script src="js/render.js"></script>
+<script src="js/interp.js"></script>
+<script src="js/examples.js"></script>
+<script src="js/profiles.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
