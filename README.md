@@ -9,6 +9,10 @@ in **your** style.
 
 ## Starting it
 
+**Live app:** https://sumujisaiko.github.io/polyglot/. Open it on any device. On iPhone/iPad use Safari → Share → **Add to Home Screen**; on Android use Chrome → ⋮ → **Install app**. It works offline after the first visit.
+
+To publish changes, commit and push to `main`; GitHub Pages updates in about a minute.
+
 | Device | How |
 |---|---|
 | **Mac** | Double-click `Start Polyglot (Mac).command` |
