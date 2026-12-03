@@ -58,6 +58,17 @@ const SYNTAX = [
     o('typed-csharp', 'static dynamic Add(dynamic a, dynamic b)', [cs]),
     o('typed-cpp', 'auto add(auto a, auto b)', [cp])] },
 
+  { key: 'classDecl', group: 'Classes', label: 'Class, constructor & methods', options: [
+    o('python', 'class Dog(Animal):  def __init__(self, …)  super().__init__(…)', [py]),
+    o('js', 'class Dog extends Animal  constructor(…)  super(…)', [js]),
+    o('java', 'class Dog extends Animal  Dog(Object a)  super(…)', [ja]),
+    o('csharp', 'class Dog : Animal  public Dog(dynamic a) : base(…)', [cs]),
+    o('cpp', 'class Dog : public Animal  public:  Dog(auto a) : Animal(…)  };', [cp])] },
+  { key: 'selfWord', group: 'Classes', label: 'The current object', options: [
+    o('self', 'self.name', [py]), o('this', 'this.name', [js, ja, cs]), o('arrow', 'this->name', [cp])] },
+  { key: 'newWord', group: 'Classes', label: 'Making an object', options: [
+    o('new', 'new Dog("Rex")', [js, ja, cs]), o('call', 'Dog("Rex")', [py, cp])] },
+
   { key: 'elseIf', group: 'Control flow', label: 'Else-if', options: [
     o('elif', 'elif', [py]), o('else if', 'else if', [js, ja, cs, cp])] },
   { key: 'logic', group: 'Control flow', label: 'And / or / not', options: [

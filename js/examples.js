@@ -97,6 +97,245 @@ catch (Exception e)
     Console.WriteLine("Caught: " + e.Message);
 }
 ` },
+{ name: 'Classes: pets (written in Python)', lang: 'python', src:
+`class Animal:
+    def __init__(self, name, sound):
+        self.name = name
+        self.sound = sound
+
+    def speak(self):
+        return self.name + " says " + self.sound
+
+    def __str__(self):
+        return "Animal(" + self.name + ")"
+
+
+class Dog(Animal):
+    def __init__(self, name):
+        super().__init__(name, "woof")
+        self.tricks = []
+
+    def learn(self, trick):
+        self.tricks.append(trick)
+        return self
+
+    def speak(self):
+        return super().speak() + "!"
+
+
+rex = Dog("Rex")
+rex.learn("sit").learn("roll over")
+print(rex.speak())
+print(rex.name, "knows", len(rex.tricks), "tricks")
+cat = Animal("Tom", "meow")
+for pet in [rex, cat]:
+    print(pet.speak())
+print(cat)
+` },
+{ name: 'Classes: to-do list (written in JavaScript)', lang: 'javascript', src:
+`// A small to-do list kept in an object
+class TodoList {
+  constructor(owner) {
+    this.owner = owner;
+    this.items = [];
+  }
+
+  add(task) {
+    this.items.push({ task: task, done: false });
+    return this.items.length;
+  }
+
+  finish(index) {
+    this.items[index].done = true;
+  }
+
+  report() {
+    let done = 0;
+    for (const item of this.items) {
+      if (item.done) {
+        done++;
+      }
+    }
+    return \`\${this.owner}: \${done} of \${this.items.length} done\`;
+  }
+}
+
+const list = new TodoList("Sam");
+list.add("Write code");
+list.add("Test it");
+const count = list.add("Ship it");
+list.finish(0);
+console.log(count + " tasks");
+console.log(list.report());
+` },
+{ name: 'Classes: bank account (written in Java)', lang: 'java', src:
+`import java.util.*;
+
+public class Main {
+    static class Account {
+        private String owner;
+        private int balance = 0;
+
+        Account(String owner) {
+            this.owner = owner;
+        }
+
+        void deposit(int amount) {
+            if (amount <= 0) {
+                throw new IllegalArgumentException("Deposit must be positive");
+            }
+            balance += amount;
+        }
+
+        int getBalance() {
+            return balance;
+        }
+
+        public String toString() {
+            return owner + ": $" + balance;
+        }
+    }
+
+    static class Savings extends Account {
+        private int ratePercent;
+
+        Savings(String owner, int ratePercent) {
+            super(owner);
+            this.ratePercent = ratePercent;
+        }
+
+        void addInterest() {
+            deposit(getBalance() * ratePercent / 100);
+        }
+    }
+
+    public static void main(String[] args) {
+        Savings s = new Savings("Ann", 50);
+        s.deposit(100);
+        s.addInterest();
+        System.out.println(s);
+        try {
+            s.deposit(-5);
+        } catch (Exception e) {
+            System.out.println("Error: " + e.getMessage());
+        }
+    }
+}
+` },
+{ name: 'Classes: shapes (written in C#)', lang: 'csharp', src:
+`using System;
+
+class Shape
+{
+    public string Name;
+
+    public Shape(string name)
+    {
+        Name = name;
+    }
+
+    public virtual double Area()
+    {
+        return 0;
+    }
+
+    public override string ToString()
+    {
+        return $"{Name} with area {Area()}";
+    }
+}
+
+class Rectangle : Shape
+{
+    double w, h;
+
+    public Rectangle(double w, double h) : base("Rectangle")
+    {
+        this.w = w;
+        this.h = h;
+    }
+
+    public override double Area()
+    {
+        return w * h;
+    }
+}
+
+class Square : Rectangle
+{
+    public Square(double side) : base(side, side)
+    {
+        Name = "Square";
+    }
+}
+
+class Program
+{
+    static void Main()
+    {
+        var shapes = new List<Shape> { new Rectangle(2, 3), new Square(4) };
+        foreach (var s in shapes)
+        {
+            Console.WriteLine(s);
+        }
+        Console.WriteLine("Total: " + (shapes[0].Area() + shapes[1].Area()));
+    }
+}
+` },
+{ name: 'Classes: counters (written in C++)', lang: 'cpp', src:
+`#include <iostream>
+#include <string>
+using namespace std;
+
+class Counter {
+private:
+    string label;
+    int count;
+
+public:
+    Counter(string label) : label(label), count(0) {}
+
+    void tick() {
+        count++;
+    }
+
+    int value() {
+        return count;
+    }
+
+    string describe() {
+        return label + " = " + to_string(count);
+    }
+};
+
+class StepCounter : public Counter {
+    int step;
+
+public:
+    StepCounter(string label, int step) : Counter(label) {
+        this->step = step;
+    }
+
+    void tick() {
+        for (int i = 0; i < step; i++) {
+            Counter::tick();
+        }
+    }
+};
+
+int main() {
+    Counter c("clicks");
+    StepCounter s("steps", 5);
+    c.tick();
+    c.tick();
+    s.tick();
+    s.tick();
+    cout << c.describe() << endl;
+    cout << s.describe() << endl;
+    cout << "Total: " << c.value() + s.value() << endl;
+    return 0;
+}
+` },
 { name: 'Inner workings tour', lang: 'python', src:
 `# Run this, then change the "Inner workings" tab and run it again.
 print("7 / 2 =", 7 / 2)

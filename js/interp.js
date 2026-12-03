@@ -16,8 +16,11 @@ const isList = Array.isArray;
 const isMap = v => v instanceof Map;
 const isErr = v => v && typeof v === 'object' && v.__error;
 const isFn = v => v && typeof v === 'object' && v.__fn;
+const isClass = v => v && typeof v === 'object' && v.__class;
+const isObj = v => v && typeof v === 'object' && v.__obj;
 const typeName = v => v === null ? 'null' : typeof v === 'number' ? (Number.isInteger(v) ? 'int' : 'float') : typeof v === 'string' ? 'str'
-  : typeof v === 'boolean' ? 'bool' : isList(v) ? 'list' : isMap(v) ? 'map' : isFn(v) ? 'function' : isErr(v) ? 'error' : 'value';
+  : typeof v === 'boolean' ? 'bool' : isList(v) ? 'list' : isMap(v) ? 'map' : isFn(v) ? 'function' : isErr(v) ? 'error'
+  : isObj(v) ? v.cls.name : isClass(v) ? 'class' : 'value';
 
 function run(ast, opts) {
   const it = new Interp(opts || {});
@@ -61,7 +64,10 @@ class Interp {
   /* ---------- statements ---------- */
   block(list, env, newScope) {
     if (newScope && this.sem.scope === 'block') env = new Env(env);
-    for (const s of list) if (s.type === 'FuncDecl') env.vars.set(s.name, { __fn: true, name: s.name, params: s.params, body: s.body, env });
+    for (const s of list) {
+      if (s.type === 'FuncDecl') env.vars.set(s.name, { __fn: true, name: s.name, params: s.params, body: s.body, env });
+      if (s.type === 'ClassDecl') env.vars.set(s.name, { __class: true, name: s.name, parent: s.parent, members: s.members, env });
+    }
     for (const s of list) this.exec(s, env);
   }
   declare(env, name, value) {
@@ -72,7 +78,7 @@ class Interp {
     if (s.line) this.line = s.line;
     this.tick();
     switch (s.type) {
-      case 'Comment': case 'Blank': case 'FuncDecl': return;
+      case 'Comment': case 'Blank': case 'FuncDecl': case 'ClassDecl': return;
       case 'VarDecl': this.declare(env, s.name, this.eval(s.init, env)); return;
       case 'Assign': {
         let v = this.eval(s.value, env);
@@ -158,6 +164,7 @@ class Interp {
     const obj = this.eval(t.obj, env);
     const key = t.type === 'Member' ? t.name : this.eval(t.index, env);
     if (isMap(obj)) { obj.set(key, v); return; }
+    if (isObj(obj)) { obj.fields.set(String(key), v); return; }
     if (isList(obj)) {
       let i = this.num(key, 'index');
       if (!Number.isInteger(i)) this.fail('List positions must be whole numbers');
@@ -206,12 +213,108 @@ class Interp {
       case 'Call': {
         const e = env.find(n.name);
         if (!e) this.fail('There is no function called "' + n.name + '"');
-        return this.callFn(e.vars.get(n.name), n.args.map(a => this.eval(a, env)));
+        const f = e.vars.get(n.name), args = n.args.map(a => this.eval(a, env));
+        return isClass(f) ? this.instantiate(f, args) : this.callFn(f, args);
       }
-      case 'MethodCall': this.fail('"' + n.name + '" is not a known built-in function. Check the Built-in functions tab for the spelling your profile uses.'); break;
+      case 'MethodCall': { const obj = this.eval(n.obj, env); return this.callMethod(obj, n.name, n.args.map(a => this.eval(a, env))); }
+      case 'This': {
+        const e = env.find('__this__');
+        if (!e) this.fail('"this" / "self" can only be used inside a class');
+        return e.vars.get('__this__');
+      }
+      case 'New': {
+        const e = env.find(n.cls), c = e && e.vars.get(n.cls);
+        if (!isClass(c)) this.fail('There is no class called "' + n.cls + '"');
+        return this.instantiate(c, n.args.map(a => this.eval(a, env)));
+      }
+      case 'SuperMethod': case 'SuperCtor': {
+        const ce = env.find('__class__'), te = env.find('__this__');
+        if (!ce || !te) this.fail('"super" can only be used inside a class method');
+        const cur = ce.vars.get('__class__'), obj = te.vars.get('__this__');
+        if (!cur.parent) this.fail(cur.name + ' has no parent class');
+        const parent = this.classOf(cur.parent, cur.env), args = n.args.map(a => this.eval(a, env));
+        if (n.type === 'SuperCtor') { this.construct(parent, obj, args); return null; }
+        const hit = this.findMethod(parent, n.name);
+        if (!hit) this.fail(parent.name + ' has no method "' + n.name + '"');
+        return this.invoke(hit, obj, args);
+      }
       case 'Builtin': { const line = n.line; if (line) this.line = line; return this.builtin(n, n.args.map(a => this.eval(a, env))); }
     }
     this.fail('Unknown expression ' + n.type);
+  }
+  /* ---------- classes and objects ---------- */
+  classOf(name, env) {
+    const e = env.find(name), c = e && e.vars.get(name);
+    if (!isClass(c)) this.fail('There is no class called "' + name + '"');
+    return c;
+  }
+  // Look a method up in a class, then its parents. Every language's "to text" method counts as the same one.
+  findMethod(cls, name) {
+    const str = P.STR_METHODS.has(name);
+    for (let c = cls, k = 0; c && k < 100; c = c.parent ? this.classOf(c.parent, c.env) : null, k++)
+      for (const m of c.members) if (m.type === 'Method' && (m.name === name || (str && P.STR_METHODS.has(m.name)))) return { m, cls: c };
+    return null;
+  }
+  scopeFor(cls, obj) {
+    const env = new Env(cls.env, false);
+    if (obj) env.vars.set('__this__', obj);
+    env.vars.set('__class__', cls);
+    return env;
+  }
+  invoke(hit, obj, args) {
+    return this.callFn({ __fn: true, name: hit.m.name, params: hit.m.params, body: hit.m.body, env: this.scopeFor(hit.cls, obj) }, args);
+  }
+  callMethod(obj, name, args) {
+    if (isObj(obj) || isClass(obj)) {
+      const hit = this.findMethod(isObj(obj) ? obj.cls : obj, name);
+      if (hit) return this.invoke(hit, isObj(obj) ? obj : null, args);
+      if (isObj(obj) && obj.fields.has(name) && isFn(obj.fields.get(name))) return this.callFn(obj.fields.get(name), args);
+      this.fail((isObj(obj) ? obj.cls.name : obj.name) + ' has no method "' + name + '"');
+    }
+    // Not an object: a built-in spelled with some language's method name, e.g. items.add(x)
+    const hits = P.builtinTables && P.builtinTables().method.get(name);
+    if (hits) {
+      const hit = hits.find(h => name !== 'join' || (typeof obj === 'string') === ((h.form.recv || 0) === 1)) || hits[0];
+      const a = args.slice(); a.splice(hit.form.recv || 0, 0, obj);
+      if (hit.form.lenArg && a.length > 2) a[2] = a[1] + a[2];
+      return this.builtin({ op: hit.op }, a);
+    }
+    this.fail('"' + name + '" is not a known built-in function. Check the Built-in functions tab for the spelling your profile uses.');
+  }
+  instantiate(cls, args) {
+    const obj = { __obj: true, cls, fields: new Map() };
+    this.initFields(cls, obj, 0);
+    this.construct(cls, obj, args);
+    return obj;
+  }
+  initFields(cls, obj, k) {
+    if (k > 100) this.fail('A class cannot inherit from itself');
+    if (cls.parent) this.initFields(this.classOf(cls.parent, cls.env), obj, k + 1);
+    const env = this.scopeFor(cls, obj);
+    for (const m of cls.members) if (m.type === 'Field') obj.fields.set(m.name, this.eval(m.init, env));
+  }
+  construct(cls, obj, args) {
+    const ctor = cls.members.find(m => m.type === 'Ctor');
+    const parent = cls.parent ? this.classOf(cls.parent, cls.env) : null;
+    if (!ctor) {
+      if (parent) return this.construct(parent, obj, args);
+      if (args.length) this.fail(cls.name + ' has no constructor that takes ' + args.length + ' value' + (args.length > 1 ? 's' : ''));
+      return;
+    }
+    if (++this.depth > 1500) this.fail('Too much recursion (a constructor keeps calling itself)');
+    const env = new Env(this.scopeFor(cls, obj), true);
+    ctor.params.forEach((p, i) => env.vars.set(p, i < args.length ? args[i] : null));
+    const saved = this.line;
+    try {
+      if (parent) {
+        const pc = parent.members.find(m => m.type === 'Ctor');
+        // An explicit super(...) call, or the parent's no-argument constructor (Java/C#/C++ call it automatically).
+        if (ctor.superArgs) this.construct(parent, obj, ctor.superArgs.map(a => this.eval(a, env)));
+        else if (!pc || !pc.params.length) this.construct(parent, obj, []);
+      }
+      this.block(ctor.body, env, false);
+    } catch (e) { if (!(e instanceof Signal && e.kind === 'return')) throw e; }
+    finally { this.depth--; this.line = saved; }
   }
   callFn(f, args) {
     if (!isFn(f)) this.fail('That is not a function');
@@ -295,6 +398,14 @@ class Interp {
   }
   index(obj, key, isMember) {
     if (isErr(obj) && (key === 'message' || key === 'Message')) return obj.message;
+    if (isObj(obj)) {
+      if (obj.fields.has(String(key))) return obj.fields.get(String(key));
+      this.fail(obj.cls.name + ' has no field "' + key + '"');
+    }
+    if (isMember && !isMap(obj) && P.builtinTables) {        // a built-in property spelled by name, e.g. items.length
+      const hits = P.builtinTables().prop.get(key);
+      if (hits) return this.builtin({ op: hits[0].op }, [obj]);
+    }
     if (isMap(obj)) {
       if (obj.has(key)) return obj.get(key);
       if (this.sem.indexing === 'js') return null;
@@ -417,6 +528,12 @@ class Interp {
     if (typeof v === 'string') return v;
     if (isErr(v)) return v.message;
     if (isFn(v)) return '<function ' + v.name + '>';
+    if (isObj(v)) {
+      const hit = this.findMethod(v.cls, '__str__');
+      if (hit) return this.show(this.invoke(hit, v, []));
+      return '<' + v.cls.name + ' object>';
+    }
+    if (isClass(v)) return '<class ' + v.name + '>';
     return this.repr(v);
   }
   repr(v) {

@@ -31,7 +31,18 @@ class Renderer {
   get semi() { return this.x.semicolons === 'semi' ? ';' : ''; }
   mark() { return this.x.comment === '//' && P.formOf(this.s, 'floordiv').k !== 'op' ? '//' : '#'; }
   pad(d) { return this.unit.repeat(d); }
-  program(ast) { const out = []; this.stmts(ast.body, 0, out); return out.join('\n').replace(/\s+$/, '') + '\n'; }
+  program(ast) {
+    // Every class in the program, with the fields each one sets (used for inheritance and field lists).
+    this.classes = new Map(); this.fieldNames = new Set(); this.curClass = null;
+    const find = n => {
+      if (!n || typeof n !== 'object') return;
+      if (Array.isArray(n)) return n.forEach(find);
+      if (n.type === 'ClassDecl') { this.classes.set(n.name, n); fieldsOf(n).forEach(f => this.fieldNames.add(f)); }
+      for (const k of Object.keys(n)) if (n[k] && typeof n[k] === 'object') find(n[k]);
+    };
+    find(ast.body);
+    const out = []; this.stmts(ast.body, 0, out); return out.join('\n').replace(/\s+$/, '') + '\n';
+  }
   stmts(list, d, out) { list.forEach(s => this.stmt(s, d, out)); }
   push(out, d, text, s) { out.push(this.pad(d) + text + (s && s.trail ? '  ' + this.mark() + ' ' + s.trail : '')); }
 
@@ -87,6 +98,10 @@ class Renderer {
       case 'CFor': return this.cfor(s, d, out);
       case 'FuncDecl': return this.func(s, d, out);
       case 'Try': return this.tryStmt(s, d, out);
+      case 'ClassDecl': return this.classDecl(s, d, out);
+      case 'Field': return this.field(s, d, out);
+      case 'Ctor': case 'Method': return this.method(s, d, out);
+      case 'Label': this.push(out, this.braces ? d - 1 : d, s.text); return;
     }
     throw new Error('Cannot show statement ' + s.type);
   }
@@ -98,7 +113,7 @@ class Renderer {
         const t = this.infer(s.init);
         this.types[this.types.length - 1].set(s.name, t);
         const v = this.x.varDecl;
-        const kw = v === 'bare' ? '' : VAR_TYPES[v] ? VAR_TYPES[v][t] || VAR_TYPES[v].any : v;
+        const kw = v === 'bare' ? '' : VAR_TYPES[v] ? VAR_TYPES[v][t] || (this.classes.has(t) ? t : VAR_TYPES[v].any) : v;
         return (kw ? kw + ' ' : '') + s.name + ' = ' + this.e(s.init);
       }
       case 'Assign': return this.e(s.target, PR.post) + ' ' + s.op + ' ' + this.e(s.value);
@@ -154,6 +169,74 @@ class Renderer {
     if (out.length && out[out.length - 1] !== '' && d === 0) out.push('');
     this.scoped(() => this.block(header, s.body, d, out, s));
   }
+  /* ---------- classes ---------- */
+  get cstyle() { return this.x.classDecl; }
+  selfDot() { return this.x.selfWord === 'arrow' ? 'this->' : this.x.selfWord === 'self' ? 'self.' : 'this.'; }
+  // every field a class has, including inherited ones
+  inherited(name) {
+    const out = new Set(), seen = new Set();
+    while (name && this.classes.has(name) && !seen.has(name)) { seen.add(name); const c = this.classes.get(name); fieldsOf(c).forEach(f => out.add(f)); name = c.parent; }
+    return out;
+  }
+  classDecl(s, d, out) {
+    const st = this.cstyle, par = s.parent;
+    const header = 'class ' + s.name + (!par ? '' : st === 'python' ? '(' + par + ')' : st === 'csharp' ? ' : ' + par
+      : st === 'cpp' ? ' : public ' + par : ' extends ' + par);
+    const assigned = assignedFields(s);
+    let members = s.members;
+    if (st === 'python' || st === 'js') {
+      // Python and JavaScript create fields by assigning them: an empty declaration is not needed.
+      members = members.filter(m => !(m.type === 'Field' && m.init.type === 'Null' && assigned.has(m.name)));
+    } else {
+      // Java, C# and C++ declare every field at the top of the class.
+      const known = this.inherited(par);
+      members.forEach(m => { if (m.type === 'Field') known.add(m.name); });
+      const added = Array.from(assigned).filter(n => !known.has(n)).map(n => ({ type: 'Field', name: n, init: { type: 'Null' } }));
+      if (added.length && members.length && members[0].type !== 'Field' && members[0].type !== 'Blank') added.push({ type: 'Blank' });
+      members = added.concat(members);
+    }
+    while (members.length && members[0].type === 'Blank') members = members.slice(1);
+    if (st === 'cpp') members = [{ type: 'Label', text: 'public:' }].concat(members);
+    if (out.length && out[out.length - 1] !== '' && d === 0) out.push('');
+    const saved = this.curClass; this.curClass = s;
+    try { this.scoped(() => this.block(header, members, d, out, s)); } finally { this.curClass = saved; }
+    if (st === 'cpp' && this.braces) out[out.length - 1] += ';';
+  }
+  field(s, d, out) {
+    const st = this.cstyle;
+    if (st === 'python' || st === 'js') { this.push(out, d, s.name + ' = ' + this.e(s.init) + this.semi, s); return; }
+    const T = FUNC_TYPES['typed-' + st], none = s.init.type === 'Null';
+    const t = none ? null : this.infer(s.init);
+    const ty = T[t] || (this.classes.has(t) ? t : T.any);
+    this.push(out, d, (st === 'csharp' ? 'public ' : '') + ty + ' ' + s.name + (none ? '' : ' = ' + this.e(s.init)) + this.semi, s);
+  }
+  method(s, d, out) {
+    const st = this.cstyle, T = FUNC_TYPES['typed-' + st], cls = this.curClass;
+    const isCtor = s.type === 'Ctor';
+    const strM = !isCtor && P.STR_METHODS.has(s.name);
+    let name = s.name;
+    if (strM) name = { python: '__str__', js: 'toString', java: 'toString', csharp: 'toString', cpp: 'to_string' }[st];
+    if (strM && st === 'csharp') name = 'ToString';
+    const sup = isCtor && s.superArgs && cls && cls.parent ? '(' + s.superArgs.map(a => this.e(a)).join(', ') + ')' : null;
+    let body = s.body, header;
+    if (st === 'python') {
+      if (s.static) this.push(out, d, '@staticmethod');
+      const self = this.x.selfWord === 'self' ? 'self' : 'this';
+      header = 'def ' + (isCtor ? '__init__' : name) + '(' + (s.static ? [] : [self]).concat(s.params).join(', ') + ')';
+    } else if (st === 'js') {
+      header = (s.static ? 'static ' : '') + (isCtor ? 'constructor' : name) + '(' + s.params.join(', ') + ')';
+    } else {
+      const rv = isCtor ? null : returnsValue(body);
+      const rt = strM ? T.string : rv ? (T[this.infer(rv)] || T.any) : 'void';
+      const pre = (st === 'csharp' || (st === 'java' && strM) ? 'public ' : '') + (s.static ? 'static ' : '') + (st === 'csharp' && strM ? 'override ' : '');
+      header = pre + (isCtor ? cls.name : rt + ' ' + name) + '(' + s.params.map(p => T.any + ' ' + p).join(', ') + ')';
+      if (sup && st === 'csharp') header += ' : base' + sup;
+      if (sup && st === 'cpp') header += ' : ' + cls.parent + sup;
+    }
+    if (sup && (st === 'python' || st === 'js' || st === 'java')) body = [{ type: 'ExprStmt', expr: { type: 'SuperCtor', args: s.superArgs } }].concat(body);
+    this.scoped(() => this.block(header, body, d, out, s));
+  }
+
   tryStmt(s, d, out) {
     const tc = this.x.tryCatch, v = s.errVar;
     this.scoped(() => this.block('try', s.body, d, out, s));
@@ -205,8 +288,25 @@ class Renderer {
         if (x.ternary === 'python') return [this.e(n.cons, PR.or) + ' if ' + this.e(n.test, PR.or) + ' else ' + this.e(n.alt, PR.ternary), PR.ternary];
         return [this.e(n.test, PR.or) + ' ? ' + this.e(n.cons, PR.ternary) + ' : ' + this.e(n.alt, PR.ternary), PR.ternary];
       case 'Call': return [n.name + '(' + n.args.map(a => this.e(a)).join(', ') + ')', PR.post];
-      case 'MethodCall': return [this.e(n.obj, PR.post) + '.' + n.name + '(' + n.args.map(a => this.e(a)).join(', ') + ')', PR.post];
-      case 'Member': return [this.key(n.obj, n.name), PR.post];
+      case 'MethodCall': {
+        const args = '(' + n.args.map(a => this.e(a)).join(', ') + ')';
+        if (n.obj.type === 'This') return [this.selfDot() + n.name + args, PR.post];
+        if (n.obj.type === 'Ident' && this.classes.has(n.obj.name) && this.cstyle === 'cpp') return [n.obj.name + '::' + n.name + args, PR.post];
+        return [this.e(n.obj, PR.post) + '.' + n.name + args, PR.post];
+      }
+      case 'Member':
+        if (n.obj.type === 'This') return [this.selfDot() + n.name, PR.post];
+        if (this.fieldNames.has(n.name)) return [this.e(n.obj, PR.post) + '.' + n.name, PR.post];
+        return [this.key(n.obj, n.name), PR.post];
+      case 'This': return [this.x.selfWord === 'self' ? 'self' : 'this', PR.prim];
+      case 'New': return [(x.newWord === 'new' ? 'new ' : '') + n.cls + '(' + n.args.map(a => this.e(a)).join(', ') + ')', PR.post];
+      case 'SuperMethod': {
+        const st = this.cstyle, par = this.curClass && this.curClass.parent;
+        const pre = st === 'python' ? 'super().' : st === 'csharp' ? 'base.' : st === 'cpp' && par ? par + '::' : 'super.';
+        return [pre + n.name + '(' + n.args.map(a => this.e(a)).join(', ') + ')', PR.post];
+      }
+      case 'SuperCtor':
+        return [(this.cstyle === 'python' ? 'super().__init__' : 'super') + '(' + n.args.map(a => this.e(a)).join(', ') + ')', PR.post];
       case 'Index':
         if (n.index.type === 'Str' && isIdent(n.index.value) && x.mapAccess === 'dot') return [this.key(n.obj, n.index.value), PR.post];
         return [this.e(n.obj, PR.post) + '[' + this.e(n.index) + ']', PR.post];
@@ -306,6 +406,7 @@ class Renderer {
       case 'List': return 'list';
       case 'Map': return 'map';
       case 'Ident': return this.lookup(n.name);
+      case 'New': return n.cls;
       case 'Unary': return n.op === '!' ? 'bool' : this.infer(n.arg);
       case 'Ternary': { const a = this.infer(n.cons); return a === this.infer(n.alt) ? a : null; }
       case 'Binary': {
@@ -337,6 +438,24 @@ function subNodes(b, a) {
   if (isZero(a)) return b;
   if (b.type === 'Num' && a.type === 'Num') return num(b.value - a.value);
   return { type: 'Binary', op: '-', left: b, right: a };
+}
+// Fields a class sets: declared ones plus every  this.x = ...  in its methods.
+function assignedFields(c) {
+  const out = new Set();
+  const find = n => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) return n.forEach(find);
+    if (n.type === 'ClassDecl') return;
+    if (n.type === 'Assign' && n.target.type === 'Member' && n.target.obj.type === 'This') out.add(n.target.name);
+    for (const k of Object.keys(n)) if (n[k] && typeof n[k] === 'object') find(n[k]);
+  };
+  c.members.forEach(m => { if (m.type === 'Ctor' || m.type === 'Method') find(m.body); });
+  return out;
+}
+function fieldsOf(c) {
+  const out = assignedFields(c);
+  c.members.forEach(m => { if (m.type === 'Field') out.add(m.name); });
+  return out;
 }
 function returnsValue(body) {
   for (const s of body || []) {

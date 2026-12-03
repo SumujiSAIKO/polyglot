@@ -1,5 +1,5 @@
 /* Offline support: once Polyglot has been opened, it works with no internet. */
-const CACHE = 'polyglot-v2';
+const CACHE = 'polyglot-v3';
 const FILES = ['./', 'index.html', 'styles.css', 'icon.svg', 'icon-192.png', 'icon-512.png', 'manifest.webmanifest',
   'js/catalog.js', 'js/lexer.js', 'js/parser.js', 'js/render.js', 'js/interp.js', 'js/examples.js', 'js/profiles.js', 'js/app.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });

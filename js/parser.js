@@ -16,6 +16,10 @@ const MAP_CLASSES = new Set(['HashMap', 'Dictionary', 'Map', 'TreeMap', 'LinkedH
 const ASSIGN_OPS = new Set(['=', '+=', '-=', '*=', '/=', '%=', '**=', '//=']);
 const LITERALS = { True: true, False: false, true: true, false: false };
 const NULLS = new Set(['None', 'null', 'nullptr', 'nil', 'undefined', 'NULL']);
+// Words that may come before a class member or a class (public, virtual, override ...)
+const MEMBER_MODS = new Set([...MODIFIERS, 'virtual', 'override', 'abstract', 'sealed', 'async', 'explicit', 'internal', 'export', 'partial', 'open']);
+// Every language's name for "turn this object into text"
+const STR_METHODS = new Set(['__str__', 'toString', 'ToString', 'to_string']);
 
 let TABLES = null;
 function tables() {
@@ -48,6 +52,7 @@ function parse(src, settings) {
   p.blanks = blanks;
   const body = p.program();
   const prog = { type: 'Program', body };
+  resolveClasses(prog);
   resolveUserFunctions(prog, p.funcNames);
   return prog;
 }
@@ -59,6 +64,10 @@ class Parser {
     this.scopes = [new Set()];
     this.T = tables();
     this.blanks = new Set(); this.lastLine = null; this.errVars = new Set();
+    // Class names are known up front, so  Dog("Rex")  and  Dog d("Rex");  can be read as making an object.
+    this.classNames = new Set();
+    toks.forEach((t, i) => { if (t.t === 'id' && (t.v === 'class' || t.v === 'struct') && toks[i + 1] && toks[i + 1].t === 'id') this.classNames.add(toks[i + 1].v); });
+    this.cls = null; this.method = null;        // the class / method being read
   }
   peek(o) { return this.toks[Math.min(this.pos + (o || 0), this.toks.length - 1)]; }
   next() { return this.toks[this.pos++]; }
@@ -109,9 +118,9 @@ class Parser {
     this.flushComments(body, Infinity);
     return body;
   }
-  statementInto(out) {
+  statementInto(out, fn) {
     this.gap(out, this.peek().line);
-    const s = this.statement();
+    const s = fn ? fn() : this.statement();
     const lastLine = this.toks[this.pos - 1] ? this.toks[this.pos - 1].line : 0;
     this.lastLine = lastLine;
     if (Array.isArray(s)) s.forEach(x => out.push(x)); else if (s) out.push(s);
@@ -119,13 +128,13 @@ class Parser {
   }
 
   /* ---- blocks: { ... }  or  : + indentation  or a single statement ---- */
-  block(header) {
+  block(header, fn) {
     const body = [];
     if (this.eat('{')) {
       while (!this.is('}')) {
         if (this.peek().t === 'eof') throw Err('Missing a closing } for the block that starts on line ' + header.line, header);
         this.flushComments(body, this.peek().line);
-        this.statementInto(body);
+        this.statementInto(body, fn);
       }
       this.flushComments(body, this.peek().line);
       this.next();
@@ -133,19 +142,20 @@ class Parser {
     }
     if (this.eat(':')) {
       const t = this.peek();
-      if (!t.first || t.t === 'eof') { this.statementInto(body); return { body, mode: 'single' }; }
+      if (!t.first || t.t === 'eof') { this.statementInto(body, fn); return { body, mode: 'single' }; }
       const ind = t.ind;
       if (ind <= header.ind) throw Err('Expected an indented block after line ' + header.line, t);
       while (this.peek().t !== 'eof' && this.peek().ind >= ind) {
         const s = this.peek();
         if (s.ind > ind) throw Err('Unexpected indentation', s);
         this.flushComments(body, s.line, ind);
-        this.statementInto(body);
+        this.statementInto(body, fn);
       }
       this.flushComments(body, this.peek().line, ind);
       return { body, mode: 'indent' };
     }
     if (this.is(';')) { this.next(); return { body, mode: 'single' }; }
+    if (fn) throw Err('Expected { or : to start the body', this.peek());
     this.statementInto(body);
     return { body, mode: 'single' };
   }
@@ -185,7 +195,7 @@ class Parser {
         case 'import': case 'using': case 'package': case 'from':
           while (this.peek().t !== 'eof' && !(this.peek().first && this.peek() !== t) && !this.is(';')) this.next();
           this.eat(';'); return null;
-        case 'class': case 'struct': case 'namespace_block': return this.wrapper(t);
+        case 'class': case 'struct': return this.classOrWrapper(t);
         case 'interface': throw Err('Interfaces are not supported yet', t);
         case 'cout': return this.coutStmt();
         case 'std': if (this.is('::', 1) && this.peek(2).v === 'cout') return this.coutStmt(); break;
@@ -194,7 +204,7 @@ class Parser {
       if (DECL_KW.has(t.v) && this.isId(1) && ['=', ';', ':', ','].some(v => this.is(v, 2)) || (DECL_KW.has(t.v) && this.isId(1) && (this.peek(2).first || this.peek(2).t === 'eof'))) {
         this.next(); const decls = this.varDeclList(t, null); this.endStmt(); return decls;
       }
-      if (MODIFIERS.has(t.v)) { let k = 0; while (this.isId(k) && MODIFIERS.has(this.peek(k).v)) k++; if (this.is('class', k) || this.is('struct', k)) { this.pos += k; return this.wrapper(this.peek()); } }
+      if (MEMBER_MODS.has(t.v)) { let k = 0; while (this.isId(k) && MEMBER_MODS.has(this.peek(k).v)) k++; if (this.is('class', k) || this.is('struct', k)) { this.pos += k; return this.classOrWrapper(this.peek()); } }
       const typed = this.tryTypedDecl();
       if (typed) return typed;
     }
@@ -206,6 +216,150 @@ class Parser {
     this.next(); while (!this.is('{')) { if (this.peek().t === 'eof') throw Err('Expected {', t); this.next(); }
     const b = this.block(t); this.eat(';');
     return b.body;
+  }
+
+  /* ---- classes ---- */
+  // "class Main { static void main ... }" only wraps a program (Java/C#): unwrap it. Any other class is real.
+  classOrWrapper(t) {
+    let k = this.pos + 2, depth = 0;
+    while (k < this.toks.length && this.toks[k].v !== '{' && this.toks[k].t !== 'eof' && !(this.toks[k].first && this.toks[k].ind <= t.ind)) k++;
+    if (this.toks[k] && this.toks[k].v === '{') {
+      for (; k < this.toks.length && this.toks[k].t !== 'eof'; k++) {
+        const v = this.toks[k].v;
+        if (v === '{') depth++;
+        else if (v === '}') { if (--depth === 0) break; }
+        else if (depth === 1 && (v === 'main' || v === 'Main') && this.toks[k + 1].v === '(') return this.wrapper(t);
+      }
+    }
+    return this.classDecl(t);
+  }
+  classDecl(t) {
+    this.next();                                     // class / struct
+    const name = this.ident('a class name');
+    this.classNames.add(name);
+    if (this.is('<')) { let d = 0; do { const x = this.next(); if (x.v === '<') d++; else if (x.v === '>') d--; } while (d > 0 && this.peek().t !== 'eof'); }
+    let parent = null;
+    const readParent = () => { const n = this.type(); if (!parent && !/^(object|Object)$/.test(n)) parent = n; };
+    if (this.is('(') && !this.peek().first) {         // Python  class Dog(Animal):
+      this.next(); while (!this.is(')')) { readParent(); if (!this.eat(',')) break; } this.expect(')', 'after the parent class');
+    } else if (this.eat('extends')) readParent();     // Java / JavaScript
+    else if (this.is(':') && this.isId(1) && !this.peek(1).first && !this.is('pass', 1)) {   // C# / C++  class Dog : public Animal
+      this.next(); while (this.isId() && /^(public|private|protected|virtual)$/.test(this.peek().v)) this.next();
+      readParent(); while (this.eat(',')) this.type();
+    }
+    if (this.eat('implements')) { this.type(); while (this.eat(',')) this.type(); }
+    const saved = [this.cls, this.method];
+    this.cls = { name, parent }; this.method = null;
+    this.scopes.push(new Set());
+    let members;
+    try { members = this.block(t, () => this.classMember()).body; }
+    finally { this.scopes.pop(); [this.cls, this.method] = saved; }
+    this.eat(';');
+    // A class written inside another class is kept beside it.
+    const nested = members.filter(m => m.type === 'ClassDecl');
+    const node = N('ClassDecl', { name, parent, members: members.filter(m => m.type !== 'ClassDecl') }, t);
+    return nested.length ? [node].concat(nested) : node;
+  }
+  classMember() {
+    const t = this.peek();
+    if (this.is(';')) { this.next(); return null; }
+    if (this.is('pass')) { this.next(); this.endStmt(); return null; }
+    if (/^(public|private|protected|internal)$/.test(t.v) && this.is(':', 1)) { this.next(); this.next(); return null; }   // C++ public:
+    let isStatic = false;
+    while (this.is('@')) {                           // Python decorators
+      this.next(); const d = this.ident('a decorator name');
+      if (d === 'staticmethod' || d === 'classmethod') isStatic = true;
+      if (this.is('(') && !this.peek().first) { this.next(); this.args(')'); }
+    }
+    while (this.isId() && MEMBER_MODS.has(this.peek().v) && this.isId(1) && !this.peek(1).first) {
+      if (this.peek().v === 'static') isStatic = true; this.next();
+    }
+    if (this.is('class') || this.is('struct')) return this.classOrWrapper(this.peek());
+    if (this.is('~')) { this.next(); this.ident(); this.scopes.push(new Set()); this.paramList(); this.block(t); this.scopes.pop(); return null; }   // C++ destructor
+    if (this.isId() && FUNC_KW.has(t.v) && this.isId(1)) { const kw = this.next().v; return this.methodDecl(this.next().v, kw === 'def', isStatic, t); }
+    if (this.isId() && this.is('(', 1)) return this.methodDecl(this.next().v, false, isStatic, t);
+    // name = value   /   name: type = value   /   name;   (Python / JavaScript fields)
+    if (this.isId() && (this.is('=', 1) || this.is(';', 1) || this.is('}', 1) || this.is(':', 1) || this.peek(1).first || this.peek(1).t === 'eof')) {
+      const name = this.next().v;
+      if (this.eat(':')) this.type();
+      const init = this.eat('=') ? this.expr() : { type: 'Null' };
+      this.endStmt(); return N('Field', { name, init }, t);
+    }
+    // typed:  int count = 0;   std::string name;   Object speak() { ... }
+    const typeName = this.type();
+    const name = this.ident('a field or method name');
+    if (this.is('(')) return this.methodDecl(name, false, isStatic, t);
+    const out = [];
+    let n = name;
+    for (;;) {
+      let init;
+      if (this.eat('=')) init = this.expr();
+      else if (this.is('{') && this.classNames.has(typeName)) { this.next(); init = N('New', { cls: typeName, args: this.args('}').args }, t); }
+      else init = defaultFor(typeName);
+      out.push(N('Field', { name: n, init }, t));
+      if (!this.eat(',')) break;
+      n = this.ident('a field name');
+    }
+    this.endStmt();
+    return out.length === 1 ? out[0] : out;
+  }
+  // The name has been read; the parameter list comes next.
+  methodDecl(name, py, isStatic, t) {
+    const isCtor = name === '__init__' || name === 'constructor' || name === this.cls.name;
+    this.scopes.push(new Set());
+    const params = this.paramList();
+    let selfName = null;
+    if (py && !isStatic) selfName = params.shift() || 'self';     // Python's explicit "self"
+    while (this.isId() && /^(const|override|noexcept|final)$/.test(this.peek().v) && !this.peek().first) this.next();
+    if (this.eat('throws')) { this.type(); while (this.eat(',')) this.type(); }
+    if (this.eat('->')) this.type();
+    let superArgs = null; const pre = [];
+    // C# ": base(a)"   C++ ": Animal(a), name(n)"
+    if (isCtor && !py && this.is(':') && this.isId(1) && !this.peek(1).first && (this.is('(', 2) || this.is('{', 2))) {
+      this.next();
+      do {
+        const id = this.ident('a name in the initializer list');
+        const close = this.next().v === '{' ? '}' : ')';
+        const { args } = this.args(close);
+        if (id === 'base' || id === 'super' || id === this.cls.parent) superArgs = args;
+        else pre.push(N('Assign', { target: N('Member', { obj: N('This', {}, t), name: id }, t), op: '=', value: args[0] || { type: 'Null' } }, t));
+      } while (this.eat(','));
+    }
+    let body;
+    if (this.is(';') || (this.is('=') && this.peek(1).t === 'num')) {      // abstract / pure virtual:  void speak() = 0;
+      if (this.eat('=')) this.next(); this.endStmt(); body = [];
+    } else {
+      const saved = this.method;
+      this.method = { ctor: isCtor, py, selfName };
+      try { body = this.block(t).body; } finally { this.method = saved; }
+    }
+    this.scopes.pop();
+    body = pre.concat(body);
+    if (isCtor) {
+      const k = body.findIndex(s => s.type === 'ExprStmt' && s.expr.type === 'SuperCtor');
+      if (k >= 0) { superArgs = body[k].expr.args; body.splice(k, 1); }
+      return N('Ctor', { params, body, superArgs, py: py || undefined }, t);
+    }
+    return N('Method', { name, params, body, static: isStatic || undefined, py: py || undefined }, t);
+  }
+  // ( int a, std::string& b, c: int )  -> ['a', 'b', 'c'], each declared in the current scope
+  paramList() {
+    this.expect('(', 'to start the parameter list');
+    const params = [];
+    while (!this.is(')')) {
+      const save = this.pos;
+      // optional type before the name (int a, auto a, std::string& s)
+      if (this.isId() && (this.isId(1) || this.is('<', 1) || this.is('::', 1) || this.is('&', 1) || this.is('*', 1) || this.is('[', 1) || MODIFIERS.has(this.peek().v))) {
+        try { this.type(); } catch (e) { this.pos = save; }
+        if (!this.isId()) this.pos = save;
+      }
+      const pname = this.ident('a parameter name');
+      if (this.eat(':')) this.type();                 // Python/TS/Kotlin/Rust: a: int
+      params.push(pname); this.declare(pname);
+      if (!this.eat(',')) break;
+    }
+    this.expect(')', 'to close the parameter list');
+    return params;
   }
 
   // Assignment, ++/--, or an expression used as a statement.
@@ -225,7 +379,7 @@ class Parser {
       if (op === '**=' || op === '//=') {
         s = N('Assign', { target: e, op: '=', value: N('Builtin', { op: op === '**=' ? 'pow' : 'floordiv', args: [e, value] }, t) }, t);
       } else if (op === '=' && e.type === 'Ident' && !this.declared(e.name)) {
-        this.declare(e.name); s = N('VarDecl', { name: e.name, init: value }, t);
+        this.declare(e.name); s = N('VarDecl', { name: e.name, init: value, implicit: true }, t);
       } else s = N('Assign', { target: e, op, value }, t);
     } else if (this.is('++') || this.is('--')) {
       s = N('IncDec', { target: e, op: this.next().v }, t);
@@ -241,6 +395,7 @@ class Parser {
       let init = null;
       if (this.eat(':')) this.type();               // TypeScript/Kotlin style  let x: number = 1
       if (this.eat('=')) init = this.expr();
+      else if (this.is('{') && typeName && this.classNames.has(typeName)) { const lt = this.next(); init = N('New', { cls: typeName, args: this.args('}').args }, lt); }   // C++  Dog d{"Rex"}
       else if (this.is('{') && typeName) { const lt = this.next(); init = N('List', { items: this.args('}').args }, lt); }   // C++  std::vector<int> v{1,2}
       if (!init) init = defaultFor(typeName);
       this.declare(name);
@@ -262,6 +417,11 @@ class Parser {
     if (nameTok.t !== 'id' || nameTok.first || (!startsKnown && !/^[A-Z]/.test(typeName) && !this.is('(', 1) && !this.is('=', 1))) {
       this.pos = save; return null;
     }
+    if (this.is('(', 1) && this.classNames.has(typeName) && !this.funcAhead()) {     // C++  Dog d("Rex");
+      const name = this.next().v; this.next();
+      const init = N('New', { cls: typeName, args: this.args(')').args }, t);
+      this.declare(name); this.endStmt(); return N('VarDecl', { name, init }, t);
+    }
     if (this.is('(', 1)) return this.funcDecl(t, true);
     if (this.is('=', 1) || this.is(';', 1) || this.is(',', 1) || this.is('{', 1) || this.peek(1).first || this.peek(1).t === 'eof') {
       const d = this.varDeclList(t, typeName); this.endStmt(); return d;
@@ -269,6 +429,16 @@ class Parser {
     this.pos = save; return null;
   }
 
+  // At "name(": is this a function definition (a body follows the parameters)?
+  funcAhead() {
+    let k = this.pos + 1, depth = 0;
+    for (; k < this.toks.length && this.toks[k].t !== 'eof'; k++) {
+      if (this.toks[k].v === '(') depth++;
+      else if (this.toks[k].v === ')' && --depth === 0) break;
+    }
+    const nx = this.toks[k + 1];
+    return !!nx && (nx.v === '{' || (nx.v === ':' && this.toks[k + 2] && this.toks[k + 2].first) || (nx.t === 'id' && /^(const|override|noexcept)$/.test(nx.v)));
+  }
   // Reads a type like  int,  std::vector<std::string>,  List<int>[],  const std::string&
   type() {
     while (this.isId() && MODIFIERS.has(this.peek().v)) this.next();
@@ -292,22 +462,8 @@ class Parser {
     if (typed) { /* type already read */ }
     const name = this.ident('a function name');
     this.funcNames.add(name); this.declare(name);
-    this.expect('(', 'after the function name');
-    const params = [];
     this.scopes.push(new Set());
-    while (!this.is(')')) {
-      const save = this.pos;
-      // optional type before the name (int a, auto a, std::string& s)
-      if (this.isId() && (this.isId(1) || this.is('<', 1) || this.is('::', 1) || this.is('&', 1) || this.is('*', 1) || this.is('[', 1) || MODIFIERS.has(this.peek().v))) {
-        try { this.type(); } catch (e) { this.pos = save; }
-        if (!this.isId()) this.pos = save;
-      }
-      const pname = this.ident('a parameter name');
-      if (this.eat(':')) this.type();                 // Python/TS/Kotlin/Rust: a: int
-      params.push(pname); this.declare(pname);
-      if (!this.eat(',')) break;
-    }
-    this.expect(')', 'to close the parameter list');
+    const params = this.paramList();
     if (this.eat('->')) this.type();                 // Python/Rust return type
     else if (this.is(':') && this.isId(1) && this.is('{', 2)) { this.next(); this.type(); }   // Kotlin
     const b = this.block(t);
@@ -498,11 +654,18 @@ class Parser {
     let e = this.primary();
     for (;;) {
       const t = this.peek();
-      if (this.is('.') || (this.is('?') && this.is('.', 1))) {
+      if (this.is('.') || this.is('->') || (this.is('?') && this.is('.', 1))) {
         if (this.is('?')) this.next();
         this.next(); const name = this.ident('a name after "."');
-        if (this.is('(') && !this.peek().first) { this.next(); const { args, kw } = this.args(')'); e = this.callMember(e, name, args, kw, t); }
-        else e = this.member(e, name, t);
+        const isCall = this.is('(') && !this.peek().first;
+        let args = [], kw = {};
+        if (isCall) { this.next(); ({ args, kw } = this.args(')')); }
+        if (e.type === 'Super' || (e.type === 'SuperCtor' && e.bare)) {      // super.speak()  super().speak()  base.Speak()  super().__init__(a)
+          if (isCall && name === '__init__') e = N('SuperCtor', { args }, t);
+          else if (isCall) e = N('SuperMethod', { name, args }, t);
+          else e = N('Member', { obj: N('This', {}, t), name }, t);
+        } else if (e.type === 'This') e = isCall ? N('MethodCall', { obj: e, name, args }, t) : N('Member', { obj: e, name }, t);
+        else e = isCall ? this.callMember(e, name, args, kw, t) : this.member(e, name, t);
         continue;
       }
       if (t.first) return e;
@@ -538,7 +701,7 @@ class Parser {
     if (!c.length) c = cands;
     return c.find(x => this.settings.builtins[x.op] === x.form.id) || c[0];
   }
-  builtinFrom(hit, recv, args, kw, t, src) {
+  builtinFrom(hit, recv, args, kw, t, src, msrc) {
     const f = hit.form; let a;
     if (f.k === 'method' || f.k === 'prop') {
       const r = f.recv || 0; a = args.slice(); a.splice(r, 0, recv);
@@ -554,9 +717,20 @@ class Parser {
       if (kw.sep && kw.sep.type === 'Str') node.sep = kw.sep.value;
     }
     if (src) { node.src = src; node.raw = args; }
+    // Remember how a method/property was written, in case it turns out to be a user class member.
+    if (msrc) { node.msrc = msrc; node.mkind = f.k; node.mrecv = recv; node.mraw = args; }
     return node;
   }
   call(callee, args, kw, t) {
+    if (callee.type === 'Super') return N('SuperCtor', { args, bare: !args.length }, t);     // super(a)  /  Python super()
+    if (callee.type === 'Ident' && this.classNames.has(callee.name)) return N('New', { cls: callee.name, args }, t);   // Dog("Rex")
+    if (callee.type === 'Ident' && callee.name.includes('::')) {            // C++  Animal::speak()  Dog::make()
+      const parts = callee.name.split('::');
+      if (parts.length === 2 && this.classNames.has(parts[0])) {
+        if (this.cls && parts[0] === this.cls.parent) return N('SuperMethod', { name: parts[1], args }, t);
+        return N('MethodCall', { obj: N('Ident', { name: parts[0] }, t), name: parts[1], args }, t);
+      }
+    }
     const name = dotted(callee);
     if (name === 'List::of' || name === 'Arrays::asList' || name === 'list') {
       if (name === 'list' && args.length === 1) return args[0];
@@ -581,12 +755,12 @@ class Parser {
         throw Err('Unknown built-in "' + full.replace(/::/g, '.') + '.' + name + '"', t);
     }
     const hit = this.T.method.get(name);
-    if (hit) return this.builtinFrom(this.choose(hit, obj, args), obj, args, kw, t);
+    if (hit) return this.builtinFrom(this.choose(hit, obj, args), obj, args, kw, t, null, name);
     return N('MethodCall', { obj, name, args }, t);
   }
   member(obj, name, t) {
     const hit = this.T.prop.get(name);
-    if (hit) return this.builtinFrom(this.choose(hit, obj, []), obj, [], {}, t);
+    if (hit) return this.builtinFrom(this.choose(hit, obj, []), obj, [], {}, t, null, name);
     return N('Member', { obj, name }, t);
   }
 
@@ -620,6 +794,8 @@ class Parser {
       if (t.v in LITERALS) return N('Bool', { value: LITERALS[t.v] }, t);
       if (NULLS.has(t.v)) return N('Null', {}, t);
       if (t.v === 'new') return this.newExpr(t);
+      if (this.cls && (t.v === 'this' || t.v === 'self' || (this.method && t.v === this.method.selfName))) return N('This', {}, t);
+      if (this.cls && (t.v === 'super' || t.v === 'base') && (this.is('(') || this.is('.') || this.is('->'))) return N('Super', {}, t);
       let name = t.v;
       while (this.is('::') && this.isId(1)) { this.next(); name += '::' + this.next().v; }
       if (/^(std::)?vector$/.test(name) && (this.is('{') || this.is('<'))) {
@@ -634,6 +810,11 @@ class Parser {
     let name = this.ident('a class name after "new"');
     while (this.is('.') || this.is('::')) { this.next(); name = this.ident(); }
     if (this.is('<')) { this.pos--; this.type(); }
+    if (this.classNames.has(name)) {
+      const close = this.is('{') ? '}' : ')';
+      const args = this.eat('(') || this.eat('{') ? this.args(close).args : [];
+      return N('New', { cls: name, args }, t);
+    }
     const arr = this.is('[') && this.is(']', 1);
     if (arr) { this.next(); this.next(); }
     if (this.is('{')) { this.next(); return N(MAP_CLASSES.has(name) && !arr ? 'Map' : 'List', MAP_CLASSES.has(name) && !arr ? { entries: [] } : { items: this.args('}').args }, t); }
@@ -644,7 +825,7 @@ class Parser {
     if (LIST_CLASSES.has(name) || arr) return args.length && !(args[0].type === 'Num') ? args[0] : N('List', { items: [] }, t);
     if (MAP_CLASSES.has(name)) return N('Map', { entries: [] }, t);
     if (/Exception|Error/.test(name)) return N('Builtin', { op: 'error', args }, t);
-    throw Err('Unknown class "' + name + '" — classes are not supported yet', t);
+    throw Err('Unknown class "' + name + '". Define it with  class ' + name + ' { ... }', t);
   }
   template(t) {
     const parts = t.v.map(p => {
@@ -652,6 +833,7 @@ class Parser {
       const sub = P.lex(p.expr, {});
       sub.toks.forEach(x => { x.line = p.line; x.first = false; });
       const sp = new Parser(sub.toks, [], this.settings); sp.scopes = this.scopes; sp.funcNames = this.funcNames; sp.errVars = this.errVars;
+      sp.classNames = this.classNames; sp.cls = this.cls; sp.method = this.method;
       return sp.expr();
     });
     return N('Template', { parts }, t);
@@ -710,6 +892,76 @@ function simplifyFor(f) {
   if (end.type === 'Binary' && end.left.type === 'Num') end = { type: 'Binary', op: end.left.value < 0 ? '-' : '+', left: end.right, right: num(Math.abs(end.left.value)) };
   return { type: 'ForRange', var: name, start, end, step, body: f.body, line: f.line };
 }
+/* ---- classes, after the whole program is read ----
+   1. obj.add(x) was read as the list built-in "append"; if a class defines "add", it is a method call.
+   2. Java/C#/C++ methods may use fields and methods without "this.": make that explicit, so the
+      program can be shown in Python (self.count) or JavaScript (this.count).                       */
+function walk(node, fn) {                 // rebuild the tree bottom-up; fn may replace a node
+  if (!node || typeof node !== 'object') return node;
+  if (Array.isArray(node)) { for (let i = 0; i < node.length; i++) node[i] = walk(node[i], fn); return node; }
+  for (const k of Object.keys(node)) if (node[k] && typeof node[k] === 'object') node[k] = walk(node[k], fn);
+  return fn(node);
+}
+function resolveClasses(prog) {
+  const classes = new Map();
+  walk(prog, n => { if (n.type === 'ClassDecl') classes.set(n.name, n); return n; });
+  const own = new Map();
+  for (const [name, c] of classes) {
+    const fields = new Set(), methods = new Set();
+    c.members.forEach(m => {
+      if (m.type === 'Field') fields.add(m.name);
+      if (m.type === 'Method') methods.add(m.name);
+      if (m.type === 'Method' || m.type === 'Ctor') walk(m.body, n => {
+        if (n.type === 'Assign' && n.target.type === 'Member' && n.target.obj.type === 'This') fields.add(n.target.name);
+        return n;
+      });
+    });
+    own.set(name, { fields, methods });
+  }
+  const allFields = new Set(), allMethods = new Set();
+  own.forEach(o => { o.fields.forEach(f => allFields.add(f)); o.methods.forEach(m => { if (!STR_METHODS.has(m)) allMethods.add(m); }); });
+  (function pre(node) {                     // top-down, so a shared sub-tree is converted once
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) { for (let i = 0; i < node.length; i++) node[i] = pre(node[i]); return node; }
+    if (node.type === 'Builtin' && node.msrc) {
+      const r = node.msrc, recv = node.mrecv, raw = node.mraw, kind = node.mkind;
+      delete node.msrc; delete node.mrecv; delete node.mraw; delete node.mkind;
+      if (kind === 'method' && allMethods.has(r)) node = { type: 'MethodCall', obj: recv, name: r, args: raw, line: node.line };
+      else if (kind === 'prop' && allFields.has(r)) node = { type: 'Member', obj: recv, name: r, line: node.line };
+    }
+    for (const k of Object.keys(node)) if (node[k] && typeof node[k] === 'object') node[k] = pre(node[k]);
+    return node;
+  })(prog);
+  // fields and methods of a class including everything it inherits
+  const chain = (name, key, seen) => {
+    const out = new Set(); seen = seen || new Set();
+    while (name && own.has(name) && !seen.has(name)) { seen.add(name); own.get(name)[key].forEach(x => out.add(x)); name = classes.get(name).parent; }
+    return out;
+  };
+  const This = () => ({ type: 'This' });
+  for (const [name, c] of classes) {
+    const F = chain(name, 'fields'), Ms = chain(name, 'methods');
+    c.members.forEach(m => {
+      if ((m.type !== 'Method' && m.type !== 'Ctor') || m.py) return;
+      const locals = new Set(m.params);
+      walk(m.body, n => {
+        if (n.type === 'VarDecl' && !(n.implicit && F.has(n.name))) locals.add(n.name);
+        if (n.type === 'ForRange' || n.type === 'ForEach') locals.add(n.var);
+        if (n.type === 'Try' && n.errVar) locals.add(n.errVar);
+        if (n.type === 'FuncDecl') locals.add(n.name);
+        return n;
+      });
+      m.body = walk(m.body, n => {
+        if (n.type === 'Ident' && F.has(n.name) && !locals.has(n.name)) return { type: 'Member', obj: This(), name: n.name, line: n.line };
+        if (n.type === 'Call' && Ms.has(n.name) && !locals.has(n.name)) return { type: 'MethodCall', obj: This(), name: n.name, args: n.args, line: n.line };
+        if (n.type === 'Builtin' && n.src && Ms.has(n.src) && !locals.has(n.src)) return { type: 'MethodCall', obj: This(), name: n.src, args: n.raw, line: n.line };
+        if (n.type === 'VarDecl' && n.implicit && F.has(n.name)) return { type: 'Assign', target: { type: 'Member', obj: This(), name: n.name }, op: '=', value: n.init, line: n.line };
+        return n;
+      });
+    });
+  }
+  walk(prog, n => { delete n.implicit; if (n.type === 'Method' || n.type === 'Ctor') delete n.py; return n; });
+}
 // A user-defined function named like a built-in (e.g. "max") wins over the built-in.
 function resolveUserFunctions(node, names) {
   if (!node || typeof node !== 'object') return node;
@@ -720,5 +972,5 @@ function resolveUserFunctions(node, names) {
   return node;
 }
 
-Object.assign(P, { parse });
+Object.assign(P, { parse, STR_METHODS, builtinTables: tables });
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -27,8 +27,9 @@ It runs in any modern browser, so the same engine runs on all four platforms. Yo
 
 - **Editor**: write and run code. **Tidy to my style** rewrites the program in your presets.
   **Peek as** shows the same program in another language's style beside it.
-- **Syntax style**: 21 features (blocks, semicolons, comments, variable and function declarations,
-  loops, else-if, and/or/not, true/false, null, string templates, try/catch, …).
+- **Syntax style**: 24 features (blocks, semicolons, comments, variable and function declarations,
+  classes, `self`/`this`/`this->`, `new Dog()` vs `Dog()`, loops, else-if, and/or/not, true/false,
+  null, string templates, try/catch, …).
 - **Built-in functions**: 34 functions (139 spellings in all), each with every language's spelling (`print` / `console.log` /
   `System.out.println` / `Console.WriteLine` / `std::cout`, `len` / `.length` / `.size()` / `.Length` …).
 - **Inner workings**: 11 behaviours, including each language's known quirks (integer division,
@@ -52,6 +53,24 @@ A shared program carries its author's inner workings. By default the receiver ru
 **author's** behaviour so it produces the same result, shown in the receiver's syntax. A **Run using**
 menu switches to the receiver's own behaviour.
 
+## Classes
+
+Classes work in every style and can be mixed like everything else:
+
+| Style | Class | Constructor | Parent call | Current object |
+|---|---|---|---|---|
+| Python | `class Dog(Animal):` | `def __init__(self, name):` | `super().__init__(name)` / `super().speak()` | `self.name` |
+| JavaScript | `class Dog extends Animal {` | `constructor(name) {` | `super(name)` / `super.speak()` | `this.name` |
+| Java | `class Dog extends Animal {` | `Dog(Object name) {` | `super(name)` / `super.speak()` | `this.name` |
+| C# | `class Dog : Animal` | `public Dog(dynamic name) : base(name)` | `base.speak()` | `this.name` |
+| C++ | `class Dog : public Animal {` … `};` | `Dog(auto name) : Animal(name)` | `Animal::speak()` | `this->name` |
+
+- Fields, methods, static methods (`@staticmethod` / `static`), single inheritance and overriding.
+- Java/C#/C++ methods may use fields without `this.`; Polyglot works out which names are fields.
+- Python and JavaScript don't declare fields, so Java/C#/C++ views list them at the top of the class.
+- `__str__`, `toString`, `ToString` and `to_string` are the same method: printing an object uses it.
+- Java/C# `class Main { static void main … }` wrappers are still unwrapped, since they only hold the program.
+
 ## What it reads
 
 The reader accepts any mix of the supported styles in one file, including Java/C# `class Main { … }`
@@ -59,8 +78,10 @@ wrappers, `public static void main`, C++ `#include` / `using namespace std` / `i
 `f"…"` / `` `…${}` `` / `$"…"` templates, `std::vector<int> v{…}` and `new Dictionary<…>()`.
 A `main` function runs automatically if nothing else calls it.
 
-**Not supported yet:** classes/objects (wrappers are unwrapped), lambdas, switch, do-while,
-multiple assignment, bit operators. HTML is a markup language, not a programming language, so there
+**Not supported yet:** interfaces, generics you define yourself, static fields, getters/setters,
+lambdas, switch, do-while, multiple assignment, bit operators. A class method named like a built-in
+(say `size`) keeps that spelling everywhere in its program, because Polyglot can't always tell a list
+from an object. HTML is a markup language, not a programming language, so there
 is nothing in it to translate. A UI module that builds pages from Polyglot code is a natural next step.
 
 ## Files
